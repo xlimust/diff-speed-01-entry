@@ -67,19 +67,16 @@ function makeNodes(initial = 64) {
 // Reused by the flat search. The harness calls run() sequentially.
 let flatV = new Int32Array(0);
 let flatValid = new Uint8Array(0);
-let flatTraceX = new Int32Array(0);
-let flatTracePred = new Uint8Array(0);
+const FLAT_EDIT_CAP = 10000;
+const flatTraceCells = (FLAT_EDIT_CAP + 1) * (FLAT_EDIT_CAP + 2) / 2;
+const flatTraceX = new Int32Array(flatTraceCells);
+const flatTracePred = new Uint8Array(flatTraceCells);
 
 function ensureFlatCapacity(max) {
   const diagonals = 2 * max + 3;
   if (flatV.length < diagonals) {
     flatV = new Int32Array(diagonals);
     flatValid = new Uint8Array(diagonals);
-  }
-  const cells = ((max + 1) * (max + 2)) / 2;
-  if (flatTraceX.length < cells) {
-    flatTraceX = new Int32Array(cells);
-    flatTracePred = new Uint8Array(cells);
   }
 }
 
@@ -113,7 +110,7 @@ function diffMiddleFlat(a, b, aStart, aEnd, bStart, bEnd) {
   }
 
   let found = false;
-  outer: for (d = 1; d <= max; d++) {
+  outer: for (d = 1; d <= Math.min(max, FLAT_EDIT_CAP); d++) {
     const row = (d * (d + 1)) / 2;
     for (k = -d; k <= d; k += 2) {
       const ri = offset + k - 1;
@@ -141,7 +138,7 @@ function diffMiddleFlat(a, b, aStart, aEnd, bStart, bEnd) {
       if (x + 1 >= n && y + 1 >= m) { found = true; break outer; }
     }
   }
-  if (!found) throw new Error('makefun-diff: the search ended without reaching both ends');
+  if (!found) return null;
 
   const out = [];
   let backK = k;
@@ -168,7 +165,8 @@ function diffMiddle(a, b, aStart, aEnd, bStart, bEnd) {
   const n = aEnd - aStart;
   const m = bEnd - bStart;
   const max = n + m;
-  if (max <= 8000) return diffMiddleFlat(a, b, aStart, aEnd, bStart, bEnd);
+  const flatResult = diffMiddleFlat(a, b, aStart, aEnd, bStart, bEnd);
+  if (flatResult !== null) return flatResult;
   const offset = max + 1;
   const v = new Int32Array(2 * max + 3);
   v.fill(-2);
