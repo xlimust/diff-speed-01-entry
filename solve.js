@@ -69,26 +69,18 @@ let flatV = new Int32Array(0);
 let flatValid = new Uint8Array(0);
 let flatTraceX = new Int32Array(0);
 let flatTracePred = new Uint8Array(0);
-let flatCheckV = new Int32Array(0);
-let flatCheckValid = new Uint8Array(0);
-let flatTraceOffsets = new Int32Array(0);
-const FLAT_CHECKPOINT_INTERVAL = 128;
 
-function ensureFlatCapacity(max, traceCells = 0, checkpointCells = 0, traceRows = 0) {
+function ensureFlatCapacity(max) {
   const diagonals = 2 * max + 3;
   if (flatV.length < diagonals) {
     flatV = new Int32Array(diagonals);
     flatValid = new Uint8Array(diagonals);
   }
-  if (flatTraceX.length < traceCells) {
-    flatTraceX = new Int32Array(traceCells);
-    flatTracePred = new Uint8Array(traceCells);
+  const cells = ((max + 1) * (max + 2)) / 2;
+  if (flatTraceX.length < cells) {
+    flatTraceX = new Int32Array(cells);
+    flatTracePred = new Uint8Array(cells);
   }
-  if (flatCheckV.length < checkpointCells) {
-    flatCheckV = new Int32Array(checkpointCells);
-    flatCheckValid = new Uint8Array(checkpointCells);
-  }
-  if (flatTraceOffsets.length < traceRows) flatTraceOffsets = new Int32Array(traceRows);
 }
 
 function addRun(runs, type, amount) {
@@ -102,19 +94,18 @@ function diffMiddleFlat(a, b, aStart, aEnd, bStart, bEnd) {
   const n = aEnd - aStart;
   const m = bEnd - bStart;
   const max = n + m;
+  ensureFlatCapacity(max);
   const offset = max + 1;
-  const interval = FLAT_CHECKPOINT_INTERVAL;
-  const stride = 2 * max + 3;
-  const maxCheckpoints = Math.floor(max / interval) + 1;
-  ensureFlatCapacity(max, interval * (max + 1), maxCheckpoints * stride);
   flatValid.fill(0, 0, 2 * max + 3);
   let x = -1, y = -1;
   while (x + 1 < n && y + 1 < m && a[aStart + x + 1] === b[bStart + y + 1]) { x++; y++; }
+  let d = 0;
+  let k = 0;
+  let cell = 0;
+  flatTraceX[0] = x;
+  flatTracePred[0] = 0;
   flatV[offset] = x;
   flatValid[offset] = 1;
-  let checkpointCount = 1;
-  flatCheckV.set(flatV.subarray(0, stride), 0);
-  flatCheckValid.set(flatValid.subarray(0, stride), 0);
   if (x + 1 >= n && y + 1 >= m) {
     const out = [];
     addRun(out, KEEP, x + 1);
@@ -122,10 +113,9 @@ function diffMiddleFlat(a, b, aStart, aEnd, bStart, bEnd) {
   }
 
   let found = false;
-  let finalD = 0;
-  let finalK = 0;
-  outer: for (let d = 1; d <= max; d++) {
-    for (let k = -d; k <= d; k += 2) {
+  outer: for (d = 1; d <= max; d++) {
+    const row = (d * (d + 1)) / 2;
+    for (k = -d; k <= d; k += 2) {
       const ri = offset + k - 1;
       const ai = offset + k + 1;
       const canDelete = flatValid[ri] !== 0 && flatV[ri] + 1 < n;
@@ -141,81 +131,35 @@ function diffMiddleFlat(a, b, aStart, aEnd, bStart, bEnd) {
       const deleting = deleteX >= insertX;
       x = deleting ? deleteX : insertX;
       y = x - k;
-      while (x + 1 < n && y + 1 < m && a[aStart + x + 1] === b[bStart + y + 1]) { x++; y++; }
+      let snake = 0;
+      while (x + 1 < n && y + 1 < m && a[aStart + x + 1] === b[bStart + y + 1]) { x++; y++; snake++; }
+      cell = row + ((k + d) >> 1);
+      flatTraceX[cell] = x;
+      flatTracePred[cell] = deleting ? 1 : 0;
       flatV[offset + k] = x;
       flatValid[offset + k] = 1;
-      if (x + 1 >= n && y + 1 >= m) { found = true; finalD = d; finalK = k; break outer; }
-    }
-    if (d % interval === 0) {
-      const at = checkpointCount++ * stride;
-      flatCheckV.set(flatV.subarray(0, stride), at);
-      flatCheckValid.set(flatValid.subarray(0, stride), at);
+      if (x + 1 >= n && y + 1 >= m) { found = true; break outer; }
     }
   }
   if (!found) throw new Error('makefun-diff: the search ended without reaching both ends');
 
   const out = [];
-  let backD = finalD;
-  let backK = finalK;
-  while (backD > 0) {
-    const startD = Math.floor((backD - 1) / interval) * interval;
-    const endD = backD;
-    const segmentCells = endD * (endD + 1) / 2 - startD * (startD + 1) / 2;
-    ensureFlatCapacity(max, segmentCells, checkpointCount * stride, endD - startD + 1);
-    const checkpointIndex = startD / interval;
-    const snapshotAt = checkpointIndex * stride;
-    flatV.set(flatCheckV.subarray(snapshotAt, snapshotAt + stride), 0);
-    flatValid.set(flatCheckValid.subarray(snapshotAt, snapshotAt + stride), 0);
-
-    // Replay this checkpoint interval, keeping trace rows only for this segment.
-    let cellBase = 0;
-    for (let d = startD + 1; d <= endD; d++) {
-      flatTraceOffsets[d - startD] = cellBase;
-      cellBase += d + 1;
-    }
-    for (let d = startD + 1; d <= endD; d++) {
-      const row = flatTraceOffsets[d - startD];
-      for (let k = -d; k <= d; k += 2) {
-        const ri = offset + k - 1;
-        const ai = offset + k + 1;
-        const canDelete = flatValid[ri] !== 0 && flatV[ri] + 1 < n;
-        const canInsert = flatValid[ai] !== 0 && flatV[ai] - k < m;
-        if (!canDelete && !canInsert) {
-          flatValid[offset + k] = 0;
-          continue;
-        }
-        const deleteX = canDelete ? flatV[ri] + 1 : -2;
-        const insertX = canInsert ? flatV[ai] : -2;
-        const deleting = deleteX >= insertX;
-        x = deleting ? deleteX : insertX;
-        let yy = x - k;
-        while (x + 1 < n && yy + 1 < m && a[aStart + x + 1] === b[bStart + yy + 1]) { x++; yy++; }
-        const cell = row + ((k + d) >> 1);
-        flatTraceX[cell] = x;
-        flatTracePred[cell] = deleting ? 1 : 0;
-        flatV[offset + k] = x;
-        flatValid[offset + k] = 1;
-        if (d === endD && k === backK) break;
-      }
-    }
-
-    for (let d = endD; d > startD; d--) {
-      const at = flatTraceOffsets[d - startD] + ((backK + d) >> 1);
-      const endX = flatTraceX[at];
-      const deleting = flatTracePred[at] !== 0;
-      const prevK = deleting ? backK - 1 : backK + 1;
-      const prevX = d - 1 === startD
-        ? flatV[offset + prevK]
-        : flatTraceX[flatTraceOffsets[d - 1 - startD] + ((prevK + d - 1) >> 1)];
-      const moveX = deleting ? prevX + 1 : prevX;
-      addRun(out, KEEP, endX - moveX);
-      addRun(out, deleting ? DELETE : INSERT, 1);
-      backK = prevK;
-    }
-    backD = startD;
+  let backK = k;
+  for (let backD = d; backD > 0; backD--) {
+    const row = (backD * (backD + 1)) / 2;
+    const at = row + ((backK + backD) >> 1);
+    const endX = flatTraceX[at];
+    const deleting = flatTracePred[at] !== 0;
+    const prevK = deleting ? backK - 1 : backK + 1;
+    const prevRow = ((backD - 1) * backD) / 2;
+    const prevAt = prevRow + ((prevK + backD - 1) >> 1);
+    const prevX = flatTraceX[prevAt];
+    const moveX = deleting ? prevX + 1 : prevX;
+    addRun(out, KEEP, endX - moveX);
+    addRun(out, deleting ? DELETE : INSERT, 1);
+    backK = prevK;
   }
-  const initialAt = max + 1;
-  addRun(out, KEEP, flatCheckV[initialAt] + 1);
+  addRun(out, KEEP, flatTraceX[0] + 1);
   out.reverse();
   return out;
 }
@@ -224,7 +168,7 @@ function diffMiddle(a, b, aStart, aEnd, bStart, bEnd) {
   const n = aEnd - aStart;
   const m = bEnd - bStart;
   const max = n + m;
-  if (max <= 20000) return diffMiddleFlat(a, b, aStart, aEnd, bStart, bEnd);
+  if (max <= 8000) return diffMiddleFlat(a, b, aStart, aEnd, bStart, bEnd);
   const offset = max + 1;
   const v = new Int32Array(2 * max + 3);
   v.fill(-2);
